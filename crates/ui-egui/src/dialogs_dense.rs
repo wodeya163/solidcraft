@@ -16,7 +16,7 @@ pub(super) fn command(kind: &Kind) -> Option<&'static str> {
             crate::dialogs_motion::Mo::Explode { .. } => "explode.create",
             crate::dialogs_motion::Mo::Configurations { .. } => "config.table",
         }),
-        Kind::Part(_) => Some("parts.insert"),
+        Kind::Part(k) => Some(if k.tab == crate::dialogs_parts::Tab::Mine { "content_center.list" } else { "parts.insert" }),
         Kind::PartSize(_) => Some("parts.resize"),
         Kind::SaveMesh(k) => Some(crate::dialogs_save_mesh::command_id(k)),
         Kind::UrdfExport(_) => Some("file.export"),

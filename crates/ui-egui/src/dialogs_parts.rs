@@ -67,6 +67,41 @@ pub(crate) fn family_name(f: &Family) -> String {
 /// The Unit system list: each system's id in the library and its label.
 const SYSTEMS: [(&str, &str); 2] = [("metric", "Metric"), ("inch", "Inch")];
 
+/// Which collection the dialog shows: the library built into the program, or the parts people
+/// published to the Content Center.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tab {
+    #[default]
+    Standard,
+    Mine,
+}
+
+/// A published part, as `content_center.list` gives it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CcItem {
+    pub id: String,
+    pub name: String,
+    pub category: String,
+    pub description: String,
+    pub tags: Vec<String>,
+    /// Name, expression and unit of each user parameter it was published with.
+    pub parameters: Vec<(String, String, String)>,
+    pub file: String,
+    pub bytes: u64,
+    pub source: String,
+    pub present: bool,
+}
+
+/// The publish form under the Content Center tab.
+#[derive(Clone, Debug, Default)]
+pub struct PublishForm {
+    pub open: bool,
+    pub name: String,
+    pub category: String,
+    pub description: String,
+    pub replace: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct Pt {
     pub family: usize,
@@ -81,18 +116,71 @@ pub struct Pt {
     /// Turned over where it sits (the command's `flip`): for a screw that a pick seats upside
     /// down, as one on the outer edge of a counterbore's floor does.
     pub flip: bool,
+    /// The standard parts, or the Content Center's published parts.
+    pub tab: Tab,
+    /// The published parts, read once. `None` until the tab is opened or the list is refreshed.
+    pub cc: Option<Vec<CcItem>>,
+    /// Every category and its count, as the last read gave them.
+    pub categories: Vec<(String, usize)>,
+    /// The search over names, ids, descriptions and tags.
+    pub cc_search: String,
+    /// The category the list is narrowed to; `None` is every category.
+    pub cc_category: Option<String>,
+    /// The entry picked in the list.
+    pub cc_selected: Option<String>,
+    /// What the last publish, removal or read said.
+    pub cc_note: Option<String>,
+    /// Wait for a second click before removing the picked entry.
+    pub cc_confirm_remove: bool,
+    /// The publish form.
+    pub publish: PublishForm,
 }
 
-/// The dialog for Insert Part.
-pub fn start(_app: &SolveApp, id: &str) -> Option<(Kind, Vec<SelInput>)> {
+impl Default for Pt {
+    fn default() -> Self {
+        Pt {
+            family: 0,
+            size: 0,
+            length: None,
+            name: String::new(),
+            picture: None,
+            lib: None,
+            flip: false,
+            tab: Tab::Standard,
+            cc: None,
+            categories: Vec::new(),
+            cc_search: String::new(),
+            cc_category: None,
+            cc_selected: None,
+            cc_note: None,
+            cc_confirm_remove: false,
+            publish: PublishForm::default(),
+        }
+    }
+}
+
+/// The dialog for Insert Part and the Content Center.
+pub fn start(app: &SolveApp, id: &str) -> Option<(Kind, Vec<SelInput>)> {
     // Standard Parts itself only lists the library: started from the app it opens the dialog
     // that shows it (#8735), which did nothing before.
-    matches!(id, "parts.fastener" | "parts.insert" | "parts.library").then(|| {
-        (
-            Kind::Part(Pt { family: 0, size: 0, length: None, name: String::new(), picture: None, lib: None, flip: false }),
-            vec![SelInput::new("parts.holes", FACES | EDGES, true)],
-        )
-    })
+    let (tab, publishing) = match id {
+        "parts.fastener" | "parts.insert" | "parts.library" => (Tab::Standard, false),
+        "content_center.list" => (Tab::Mine, false),
+        "content_center.publish" => (Tab::Mine, true),
+        _ => return None,
+    };
+    let mut pt = Pt::default();
+    pt.tab = tab;
+    if tab == Tab::Mine {
+        pt.publish.name = app.session.doc.name.clone();
+        pt.publish.category = pt.cc_category.clone().unwrap_or_default();
+        pt.publish.open = publishing && app.session.path.is_some();
+    }
+    let inputs = match tab {
+        Tab::Standard => vec![SelInput::new("parts.holes", FACES | EDGES, true)],
+        Tab::Mine => Vec::new(),
+    };
+    Some((Kind::Part(pt), inputs))
 }
 
 fn library(app: &mut SolveApp) -> Vec<Family> {
@@ -168,6 +256,22 @@ fn picture(p: &Value) -> Option<egui::ColorImage> {
 
 /// The dialog's rows.
 pub fn rows(app: &mut SolveApp, ui: &mut egui::Ui, k: &mut Pt, inputs: &[SelInput]) -> bool {
+    let mut tab = usize::from(k.tab == Tab::Mine);
+    let was = tab;
+    let labels = [solidcraft_ui_text::tr("Standard parts"), solidcraft_ui_text::tr("Content Center")];
+    let refs: Vec<&str> = labels.to_vec();
+    choice_row(ui, "Source", "pt_source", &mut tab, &refs);
+    if tab != was {
+        k.tab = if tab == 0 { Tab::Standard } else { Tab::Mine };
+        k.cc_note = None;
+    }
+    if k.tab == Tab::Mine {
+        return mine_rows(app, ui, k);
+    }
+    standard_rows(app, ui, k, inputs)
+}
+
+fn standard_rows(app: &mut SolveApp, ui: &mut egui::Ui, k: &mut Pt, inputs: &[SelInput]) -> bool {
     let t = Tokens::get();
     let lib = match &k.lib {
         Some(l) => l.clone(),
@@ -286,8 +390,283 @@ pub fn rows(app: &mut SolveApp, ui: &mut egui::Ui, k: &mut Pt, inputs: &[SelInpu
     false
 }
 
+/// The Content Center's entries and categories, from a `content_center.list` reply.
+fn parse_center(v: &Value) -> (Vec<CcItem>, Vec<(String, usize)>) {
+    let items = v
+        .get("entries")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| {
+            Some(CcItem {
+                id: e.get("id")?.as_str()?.to_string(),
+                name: e.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
+                category: e.get("category").and_then(Value::as_str).unwrap_or("").to_string(),
+                description: e.get("description").and_then(Value::as_str).unwrap_or("").to_string(),
+                tags: e.get("tags").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect(),
+                parameters: e
+                    .get("parameters")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|p| {
+                        Some((
+                            p.get("name")?.as_str()?.to_string(),
+                            p.get("expression").and_then(Value::as_str).unwrap_or("").to_string(),
+                            p.get("unit").and_then(Value::as_str).unwrap_or("").to_string(),
+                        ))
+                    })
+                    .collect(),
+                file: e.get("path").and_then(Value::as_str).unwrap_or("").to_string(),
+                bytes: e.get("bytes").and_then(Value::as_u64).unwrap_or(0),
+                source: e.get("source").and_then(Value::as_str).unwrap_or("").to_string(),
+                present: e.get("present").and_then(Value::as_bool).unwrap_or(false),
+            })
+        })
+        .collect();
+    let categories = v
+        .get("categories")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|c| Some((c.get("name").and_then(Value::as_str).unwrap_or("").to_string(), c.get("entries").and_then(Value::as_u64).unwrap_or(0) as usize)))
+        .collect();
+    (items, categories)
+}
+
+fn read_center(app: &mut SolveApp) -> (Vec<CcItem>, Vec<(String, usize)>, Option<String>) {
+    match app.session.execute("content_center.list", &json!({})) {
+        Ok(v) => {
+            let (items, categories) = parse_center(&v);
+            (items, categories, None)
+        }
+        Err(error) => (Vec::new(), Vec::new(), Some(error.to_string())),
+    }
+}
+
+/// The Content Center tab: a search, the categories, the published parts, their details, and
+/// publishing a copy of the design that is open.
+fn mine_rows(app: &mut SolveApp, ui: &mut egui::Ui, k: &mut Pt) -> bool {
+    if k.cc.is_none() {
+        let (items, categories, error) = read_center(app);
+        k.cc = Some(items);
+        k.categories = categories;
+        if let Some(error) = error {
+            k.cc_note = Some(error);
+        }
+    }
+    let saved = app.session.path.is_some();
+    let mut refresh = false;
+    ui.horizontal(|ui| {
+        let r = crate::ui_kit::button(ui, solidcraft_ui_text::tr_label("Refresh"), crate::ui_kit::Button::Normal);
+        crate::scenario::publish_handle("cc:refresh", r.rect.center());
+        if r.clicked() {
+            refresh = true;
+        }
+        let p = crate::ui_kit::button(ui, solidcraft_ui_text::tr_label("Publish this design…"), crate::ui_kit::Button::Enabled(saved));
+        crate::scenario::publish_handle("cc:publish", p.rect.center());
+        if p.clicked() {
+            k.publish.name = app.session.doc.name.clone();
+            k.publish.category = k.cc_category.clone().unwrap_or_default();
+            k.publish.open = true;
+            k.cc_note = None;
+        }
+        if !saved {
+            crate::ui_kit::text(ui, solidcraft_ui_text::tr_label("Save this design to publish it"), crate::ui_kit::Text::Note("cc_save"));
+        }
+    });
+    if refresh {
+        let (items, categories, error) = read_center(app);
+        k.cc = Some(items);
+        k.categories = categories;
+        k.cc_selected = None;
+        k.cc_confirm_remove = false;
+        if let Some(error) = error {
+            k.cc_note = Some(error);
+        }
+    }
+    if k.publish.open {
+        publish_rows(app, ui, k);
+    }
+    if let Some(note) = &k.cc_note {
+        crate::ui_kit::text(ui, note, crate::ui_kit::Text::Report("cc_note", false));
+    }
+    text_row(ui, "Search parts", &mut k.cc_search, solidcraft_ui_text::tr("Name, category or tag"));
+    let mut pick_cat = match &k.cc_category {
+        None => 0,
+        Some(name) => k.categories.iter().position(|(c, _)| c == name).map_or(0, |i| i + 1),
+    };
+    let mut cat_labels: Vec<String> = vec![solidcraft_ui_text::tr("All categories").to_string()];
+    cat_labels.extend(k.categories.iter().map(|(name, count)| {
+        if name.is_empty() { format!("{} ({count})", solidcraft_ui_text::tr("Uncategorized")) } else { format!("{name} ({count})") }
+    }));
+    let refs: Vec<&str> = cat_labels.iter().map(String::as_str).collect();
+    let was_cat = pick_cat;
+    choice_row(ui, "Category", "cc_category", &mut pick_cat, &refs);
+    if pick_cat != was_cat {
+        k.cc_category = pick_cat.checked_sub(1).and_then(|i| k.categories.get(i)).map(|(name, _)| name.clone());
+        k.cc_selected = None;
+    }
+    let wanted = k.cc_category.clone();
+    let query = k.cc_search.trim().to_lowercase();
+    let items: Vec<CcItem> = k
+        .cc
+        .clone()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|i| wanted.as_ref().is_none_or(|c| &i.category == c))
+        .filter(|i| {
+            query.is_empty()
+                || i.name.to_lowercase().contains(&query)
+                || i.id.contains(&query)
+                || i.description.to_lowercase().contains(&query)
+                || i.category.to_lowercase().contains(&query)
+                || i.tags.iter().any(|t| t.to_lowercase().contains(&query))
+        })
+        .collect();
+    if items.is_empty() {
+        let message = if k.cc.as_ref().is_some_and(Vec::is_empty) {
+            "No parts have been published yet. Publish this design to add one."
+        } else {
+            "No parts match the search."
+        };
+        crate::ui_kit::text(ui, solidcraft_ui_text::tr_label(message), crate::ui_kit::Text::Note("cc_empty"));
+    }
+    let row_height = crate::ui_kit::row_height();
+    crate::ui_kit::list_frame(ui, "cc_entries", |ui| {
+        egui::ScrollArea::vertical().id_salt("cc_entries").max_height(row_height * 6.0).show_rows(ui, row_height, items.len(), |ui, range| {
+            for index in range {
+                let Some(item) = items.get(index) else { continue };
+                ui.horizontal(|ui| {
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                    let label = if item.category.is_empty() {
+                        item.name.clone()
+                    } else {
+                        format!("{} — {}", item.name, item.category)
+                    };
+                    let button = crate::ui_kit::list_picker(ui, &item.id, &label, k.cc_selected.as_deref() == Some(item.id.as_str()));
+                    crate::scenario::publish_handle(&format!("cc:entry:{index}"), button.rect.center());
+                    if button.clicked() {
+                        k.cc_selected = Some(item.id.clone());
+                        k.cc_confirm_remove = false;
+                    }
+                });
+            }
+        });
+    });
+    let picked = k.cc_selected.clone().and_then(|id| k.cc.as_ref()?.iter().find(|i| i.id == id).cloned());
+    let Some(item) = picked else {
+        return false;
+    };
+    ui.separator();
+    crate::ui_kit::text(ui, &item.name, crate::ui_kit::Text::Report("cc_name", false));
+    let category = if item.category.is_empty() { solidcraft_ui_text::tr("Uncategorized").to_string() } else { item.category.clone() };
+    crate::ui_kit::text(ui, &format!("{category} · {:.1} KB", item.bytes as f64 / 1024.0), crate::ui_kit::Text::Note("cc_size"));
+    if !item.description.is_empty() {
+        crate::ui_kit::text(ui, &item.description, crate::ui_kit::Text::Note("cc_description"));
+    }
+    if !item.tags.is_empty() {
+        crate::ui_kit::text(ui, &item.tags.join(", "), crate::ui_kit::Text::Note("cc_tags"));
+    }
+    for (name, expression, unit) in &item.parameters {
+        form_row(ui, name, |ui| crate::ui_kit::text(ui, format!("{expression} {unit}").trim(), crate::ui_kit::Text::Cell));
+    }
+    if !item.present {
+        crate::ui_kit::text(ui, solidcraft_ui_text::tr_label("The saved copy of this part is missing. Publish the design again."), crate::ui_kit::Text::Note("cc_missing"));
+    }
+    text_row(ui, "Name", &mut k.name, "");
+    crate::ui_kit::text(
+        ui,
+        solidcraft_ui_text::tr_label("OK places the picked part as a linked component, with its history and parameters."),
+        crate::ui_kit::Text::Note("cc_insert_note"),
+    );
+    let mut remove = false;
+    let label = if k.cc_confirm_remove {
+        format!("{} “{}”?", solidcraft_ui_text::tr("Delete"), item.name)
+    } else {
+        solidcraft_ui_text::tr("Delete from Content Center").to_string()
+    };
+    let d = crate::ui_kit::button(ui, &label, crate::ui_kit::Button::Normal);
+    crate::scenario::publish_handle("cc:delete", d.rect.center());
+    if d.clicked() {
+        if k.cc_confirm_remove {
+            remove = true;
+        } else {
+            k.cc_confirm_remove = true;
+        }
+    }
+    if remove {
+        k.cc_note = Some(match app.run("content_center.remove", json!({"id": item.id})) {
+            Ok(_) => {
+                k.cc = None;
+                k.cc_selected = None;
+                solidcraft_ui_text::tr("Removed from the Content Center.").to_string()
+            }
+            Err(error) => error,
+        });
+    }
+    false
+}
+
+/// The publish form: the name, category and description of the copy, and whether it replaces an
+/// entry of the same name.
+fn publish_rows(app: &mut SolveApp, ui: &mut egui::Ui, k: &mut Pt) {
+    ui.separator();
+    crate::ui_kit::text(ui, solidcraft_ui_text::tr_label("Publish a copy of this design"), crate::ui_kit::Text::Report("cc_publish_title", false));
+    text_row(ui, "Name", &mut k.publish.name, "");
+    text_row(ui, "Category", &mut k.publish.category, solidcraft_ui_text::tr("Uncategorized"));
+    text_row(ui, "Description", &mut k.publish.description, "");
+    if crate::ui_kit::checkbox_row(ui, "cc_replace", "Replace the entry of this name", k.publish.replace) {
+        k.publish.replace = !k.publish.replace;
+    }
+    let mut publish = false;
+    let mut cancel = false;
+    ui.horizontal(|ui| {
+        let ok = crate::ui_kit::button(
+            ui,
+            solidcraft_ui_text::tr_label("Publish"),
+            crate::ui_kit::Button::Enabled(!k.publish.name.trim().is_empty()),
+        );
+        crate::scenario::publish_handle("cc:publish-confirm", ok.rect.center());
+        if ok.clicked() {
+            publish = true;
+        }
+        let no = crate::ui_kit::button(ui, solidcraft_ui_text::tr_label("Cancel"), crate::ui_kit::Button::Normal);
+        crate::scenario::publish_handle("cc:publish-cancel", no.rect.center());
+        if no.clicked() {
+            cancel = true;
+        }
+    });
+    if cancel {
+        k.publish.open = false;
+        k.publish.replace = false;
+    }
+    if publish {
+        let params = json!({
+            "name": k.publish.name.trim(),
+            "category": k.publish.category.trim(),
+            "description": k.publish.description.trim(),
+            "replace": k.publish.replace,
+        });
+        k.cc_note = Some(match app.run("content_center.publish", params) {
+            Ok(result) => {
+                let name = result.get("entry").and_then(|e| e.get("name")).and_then(Value::as_str).unwrap_or("").to_string();
+                k.cc = None;
+                k.cc_selected = None;
+                k.publish.open = false;
+                k.publish.replace = false;
+                format!("{} “{name}”", solidcraft_ui_text::tr("Published"))
+            }
+            Err(error) => error,
+        });
+    }
+}
+
 /// The commands OK runs.
 pub fn commands(app: &SolveApp, k: &Pt, inputs: &[SelInput]) -> Result<Vec<(String, Value)>, String> {
+    if k.tab == Tab::Mine {
+        return content_center_commands(app, k, inputs);
+    }
     let lib = match &k.lib {
         Some(l) => l.clone(),
         None => app.session.scratch().execute("parts.library", &json!({})).map(|v| families(&v)).unwrap_or_default(),
@@ -296,6 +675,63 @@ pub fn commands(app: &SolveApp, k: &Pt, inputs: &[SelInput]) -> Result<Vec<(Stri
     // The toolbar's command when the engine has it (same parameters).
     let id = if solidcraft_engine::find_command("parts.fastener").is_some() { "parts.fastener" } else { "parts.insert" };
     Ok(vec![(id.into(), p)])
+}
+
+/// OK on the Content Center tab: `content_center.insert` for the picked part, once at the origin
+/// or once at each picked point.
+fn content_center_commands(app: &SolveApp, k: &Pt, inputs: &[SelInput]) -> Result<Vec<(String, Value)>, String> {
+    if k.publish.open {
+        return Err("finish publishing the design first, or cancel".into());
+    }
+    let items = match &k.cc {
+        Some(items) => items.clone(),
+        None => parse_center(&app.session.scratch().execute("content_center.list", &json!({})).map_err(|e| e.to_string())?).0,
+    };
+    let id = k.cc_selected.clone().ok_or("pick a part from the Content Center")?;
+    let item = items.into_iter().find(|i| i.id == id).ok_or("the picked part is not in the Content Center")?;
+    if !item.present {
+        return Err("the saved copy of this part is missing: publish the design again".into());
+    }
+    let at: Vec<[f64; 3]> = inputs
+        .first()
+        .map(|i| i.items.as_slice())
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(|pick| match pick {
+            Sel::Face { point, .. } | Sel::Edge { point, .. } => Some([point.x, point.y, point.z]),
+            _ => None,
+        })
+        .collect();
+    program::build(&item, k, &at)
+}
+
+/// Where the picked part goes: one command at the origin, or one at each picked point.
+mod program {
+    use super::{CcItem, Pt};
+    use serde_json::{Value, json};
+
+    pub(super) fn build(item: &CcItem, k: &Pt, at: &[[f64; 3]]) -> Result<Vec<(String, Value)>, String> {
+        let name = k.name.trim();
+        let mut out = Vec::new();
+        if at.is_empty() {
+            let mut p = json!({ "id": item.id });
+            if !name.is_empty() {
+                p["name"] = json!(name);
+            }
+            out.push(("content_center.insert".to_string(), p));
+        } else {
+            for point in at {
+                let mut p = json!({ "id": item.id, "translate": point });
+                // Several parts of one name would read alike in the Browser: name them only
+                // where one part goes in.
+                if at.len() == 1 && !name.is_empty() {
+                    p["name"] = json!(name);
+                }
+                out.push(("content_center.insert".to_string(), p));
+            }
+        }
+        Ok(out)
+    }
 }
 
 /// The message a size's dimension is labelled with, by its key in the library: "Head height",
@@ -375,7 +811,7 @@ mod tests {
     #[test]
     fn insert_params_for_picks() {
         let l = lib();
-        let k = Pt { family: 0, size: 1, length: Some(2), name: String::new(), picture: None, lib: None, flip: false };
+        let k = Pt { family: 0, size: 1, length: Some(2), ..Pt::default() };
         let hole = Sel::Face { body: "Body1".into(), index: 3, point: Vec3::new(5.0, 0.0, 10.0) };
         let p = insert_params(&l, &k, std::slice::from_ref(&hole)).unwrap();
         assert_eq!(p, json!({"family": "socket_head_cap_screw", "size": "M6", "length": 20.0, "at": [5.0, 0.0, 10.0]}));
@@ -383,7 +819,7 @@ mod tests {
         let p = insert_params(&l, &k, &[hole, rim]).unwrap();
         assert_eq!(p["at"], json!([[5.0, 0.0, 10.0], [25.0, 0.0, 10.0]]));
         assert!(p.get("point").is_none());
-        let k = Pt { family: 1, size: 0, length: None, name: "Front bearing".into(), picture: None, lib: None, flip: false };
+        let k = Pt { family: 1, name: "Front bearing".into(), ..Pt::default() };
         let p = insert_params(&l, &k, &[]).unwrap();
         assert_eq!(p["point"], json!([0.0, 0.0, 0.0]));
         assert_eq!(p["name"], "Front bearing");
@@ -397,12 +833,12 @@ mod tests {
     fn flip_turns_the_part_over_where_it_sits() {
         let l = lib();
         let hole = Sel::Face { body: "Body1".into(), index: 3, point: Vec3::new(5.0, 0.0, 10.0) };
-        let k = Pt { family: 0, size: 1, length: Some(2), name: String::new(), picture: None, lib: None, flip: true };
+        let k = Pt { family: 0, size: 1, length: Some(2), flip: true, ..Pt::default() };
         let p = insert_params(&l, &k, std::slice::from_ref(&hole)).unwrap();
         assert_eq!(p, json!({"family": "socket_head_cap_screw", "size": "M6", "length": 20.0, "at": [5.0, 0.0, 10.0], "flip": true}));
         let p = insert_params(&l, &k, &[]).unwrap();
         assert_eq!(p["flip"], true, "{p}");
-        let p = insert_params(&l, &Pt { flip: false, ..k }, std::slice::from_ref(&hole)).unwrap();
+        let p = insert_params(&l, &Pt { flip: false, ..k.clone() }, std::slice::from_ref(&hole)).unwrap();
         assert!(p.get("flip").is_none(), "{p}");
     }
 

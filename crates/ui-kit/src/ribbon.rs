@@ -1486,7 +1486,7 @@ pub fn list_keys(ui: &egui::Ui, enabled: &[&str], style: &MenuStyle) {
 
 /// A grid menu's cell (#4739): a large icon with the command's name under it, the shape of
 /// Fusion's panel flyouts. `GRID_CELL` is a cell's width, `GRID_CELL_HEIGHT` its height.
-pub const GRID_CELL: f32 = 76.0;
+pub const GRID_CELL: f32 = 48.0;
 pub const GRID_CELL_HEIGHT: f32 = 64.0;
 const GRID_ICON: f32 = 30.0;
 /// Columns a grid fills before a second row; a group with fewer commands is as wide as it needs.

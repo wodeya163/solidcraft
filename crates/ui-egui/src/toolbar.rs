@@ -2185,16 +2185,22 @@ fn ribbon_contents(app: &mut SolveApp, ui: &mut egui::Ui, shape: RibbonShape) ->
                 let cmds = if app.preferences.ribbon_menus_skip_pinned { skip_on_ribbon(cmds, &on_ribbon) } else { cmds };
                 // The area's first sizing pass starts at the old 200 px list width. Reserve the
                 // grid's columns here, before the menu frame, so the backing surface grows with it.
-                if app.preferences.ribbon_icon_grid && *panel != "SELECT" && !cmds.is_empty() {
+                let grid_width = if app.preferences.ribbon_icon_grid && *panel != "SELECT" && !cmds.is_empty() {
                     let columns = cmds.len().div_ceil(ribbon::GRID_ROWS).max(ribbon::GRID_COLUMNS);
                     let width = columns as f32 * ribbon::GRID_CELL + t.space_6 * 2.0 + 14.0;
                     ui.set_min_width(width.max(200.0));
-                }
-                let area = Container::new(ui.ctx(), Surface::Popup)
+                    Some(width.max(200.0))
+                } else {
+                    None
+                };
+                let mut popup = Container::new(ui.ctx(), Surface::Popup)
                     .area(popup_id)
                     .fixed_pos(lr.left_bottom())
-                    .order(if open { egui::Order::Foreground } else { egui::Order::Middle })
-                    .show(ui.ctx(), |ui| {
+                    .order(if open { egui::Order::Foreground } else { egui::Order::Middle });
+                if let Some(width) = grid_width {
+                    popup = popup.default_width(width);
+                }
+                let area = popup.show(ui.ctx(), |ui| {
                         crate::ui_kit::Menu::show_frame(ui, crate::ui_kit::Menu::frame(), |ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
                             ui.set_min_width(200.0);
