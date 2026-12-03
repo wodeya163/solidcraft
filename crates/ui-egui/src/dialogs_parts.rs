@@ -1,8 +1,9 @@
-//! Insert Part: the standard parts library (screws, bolts, nuts, washers, set screws, pins,
-//! bearings) by family, size and length, with the size's table values and a picture of the part.
-//! Picking a hole (its wall or rim) seats the part in it with a rigid joint, and picking several
-//! seats the same part in each; without one the part goes at the origin. The live preview shows it
-//! placed.
+//! The Content Center: the standard parts built into the program (screws, bolts, nuts, washers,
+//! set screws, pins, bearings) beside the parts people published, picked by category, catalog,
+//! size and length, with the size's table values and a picture of the part. A standard part's
+//! hole pick seats it there with a rigid joint (several picks seat it in each), and without one it
+//! goes at the origin; a published part comes in as a linked component. The live preview shows the
+//! standard part placed.
 
 use crate::ui_kit::{choice_row, text_row};
 use egui::vec2;
@@ -64,19 +65,11 @@ pub(crate) fn family_name(f: &Family) -> String {
     }
 }
 
-/// The Unit system list: each system's id in the library and its label.
-const SYSTEMS: [(&str, &str); 2] = [("metric", "Metric"), ("inch", "Inch")];
+/// The catalogs the built-in parts are filed under, and the row that shows them all.
+const CATALOGS: [(&str, &str); 3] = [("ISO", "ISO"), ("GOST", "GOST"), ("ASME", "ASME/ANSI")];
 
-/// Which collection the dialog shows: the library built into the program, or the parts people
-/// published to the Content Center.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Tab {
-    #[default]
-    Standard,
-    Mine,
-}
-
-/// A published part, as `content_center.list` gives it.
+/// A part in the Content Center: one of the built-in standard parts (`builtin:` and its family),
+/// or a published design.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CcItem {
     pub id: String,
@@ -90,9 +83,30 @@ pub struct CcItem {
     pub bytes: u64,
     pub source: String,
     pub present: bool,
+    /// A built-in standard part: its family, standard, catalog (`ISO`, `GOST`, `ASME`) and unit
+    /// system.
+    pub builtin: bool,
+    pub family: String,
+    pub catalog: String,
+    pub standard: String,
+    pub system: String,
 }
 
-/// The publish form under the Content Center tab.
+impl CcItem {
+    /// The label in the list: the built-in family's name in the user's language, or the published
+    /// part's name and category.
+    fn label(&self, lib: &[Family]) -> String {
+        if self.builtin {
+            if let Some(f) = lib.iter().find(|f| f.id == self.family) {
+                let name = family_name(f);
+                return if f.standard.is_empty() { name } else { format!("{name} ({})", f.standard) };
+            }
+        }
+        if self.category.is_empty() { self.name.clone() } else { format!("{} — {}", self.name, self.category) }
+    }
+}
+
+/// The publish form under the Content Center.
 #[derive(Clone, Debug, Default)]
 pub struct PublishForm {
     pub open: bool,
@@ -111,14 +125,12 @@ pub struct Pt {
     pub name: String,
     /// The (family, size, length) the picture shows (the texture is kept in egui's memory).
     pub picture: Option<(usize, usize, Option<usize>)>,
-    /// The library, read once.
+    /// The standard parts library, read once.
     pub lib: Option<Vec<Family>>,
     /// Turned over where it sits (the command's `flip`): for a screw that a pick seats upside
     /// down, as one on the outer edge of a counterbore's floor does.
     pub flip: bool,
-    /// The standard parts, or the Content Center's published parts.
-    pub tab: Tab,
-    /// The published parts, read once. `None` until the tab is opened or the list is refreshed.
+    /// The parts of the Content Center, built-in and published, read once.
     pub cc: Option<Vec<CcItem>>,
     /// Every category and its count, as the last read gave them.
     pub categories: Vec<(String, usize)>,
@@ -126,6 +138,9 @@ pub struct Pt {
     pub cc_search: String,
     /// The category the list is narrowed to; `None` is every category.
     pub cc_category: Option<String>,
+    /// The catalog the built-in parts are narrowed to (`ISO`, `GOST`, `ASME`); `None` is every
+    /// catalog.
+    pub cc_catalog: Option<String>,
     /// The entry picked in the list.
     pub cc_selected: Option<String>,
     /// What the last publish, removal or read said.
@@ -146,12 +161,13 @@ impl Default for Pt {
             picture: None,
             lib: None,
             flip: false,
-            tab: Tab::Standard,
             cc: None,
             categories: Vec::new(),
             cc_search: String::new(),
             cc_category: None,
-            cc_selected: None,
+            cc_catalog: None,
+            // Opens on the first family of the built-in catalog, so the dialog shows a part.
+            cc_selected: Some("builtin:socket_head_cap_screw".into()),
             cc_note: None,
             cc_confirm_remove: false,
             publish: PublishForm::default(),
@@ -159,28 +175,32 @@ impl Default for Pt {
     }
 }
 
-/// The dialog for Insert Part and the Content Center.
+impl Pt {
+    /// Does the dialog have a part to preview: a built-in one (a published part is a file, and its
+    /// insert is not previewed).
+    pub fn preview(&self) -> bool {
+        self.cc_selected.as_deref().is_some_and(|id| id.starts_with("builtin:"))
+    }
+}
+
+/// The dialog for Insert Part and the Content Center: one place, the built-in standard parts
+/// beside the parts people published.
 pub fn start(app: &SolveApp, id: &str) -> Option<(Kind, Vec<SelInput>)> {
-    // Standard Parts itself only lists the library: started from the app it opens the dialog
-    // that shows it (#8735), which did nothing before.
-    let (tab, publishing) = match id {
-        "parts.fastener" | "parts.insert" | "parts.library" => (Tab::Standard, false),
-        "content_center.list" => (Tab::Mine, false),
-        "content_center.publish" => (Tab::Mine, true),
+    // Any of Insert Part, Insert Fastener, Standard Parts and the Content Center's commands opens
+    // this one dialog; another command has a dialog of its own or none.
+    let publishing = match id {
+        "parts.fastener" | "parts.insert" | "parts.library" | "content_center.list" => false,
+        "content_center.publish" => true,
         _ => return None,
     };
     let mut pt = Pt::default();
-    pt.tab = tab;
-    if tab == Tab::Mine {
+    if publishing {
         pt.publish.name = app.session.doc.name.clone();
         pt.publish.category = pt.cc_category.clone().unwrap_or_default();
-        pt.publish.open = publishing && app.session.path.is_some();
+        pt.publish.open = app.session.path.is_some();
     }
-    let inputs = match tab {
-        Tab::Standard => vec![SelInput::new("parts.holes", FACES | EDGES, true)],
-        Tab::Mine => Vec::new(),
-    };
-    Some((Kind::Part(pt), inputs))
+    // The hole picks seat a standard part in the holes they name.
+    Some((Kind::Part(pt), vec![SelInput::new("parts.holes", FACES | EDGES, true)]))
 }
 
 fn library(app: &mut SolveApp) -> Vec<Family> {
@@ -254,33 +274,27 @@ fn picture(p: &Value) -> Option<egui::ColorImage> {
     crate::home::thumbnail(&s)
 }
 
-/// The dialog's rows.
+/// The dialog's rows: the Content Center holds both the built-in standard parts and the parts
+/// people published, and picks by category, catalog and parameters.
 pub fn rows(app: &mut SolveApp, ui: &mut egui::Ui, k: &mut Pt, inputs: &[SelInput]) -> bool {
-    let mut tab = usize::from(k.tab == Tab::Mine);
-    let was = tab;
-    let labels = [solidcraft_ui_text::tr("Standard parts"), solidcraft_ui_text::tr("Content Center")];
-    let refs: Vec<&str> = labels.to_vec();
-    choice_row(ui, "Source", "pt_source", &mut tab, &refs);
-    if tab != was {
-        k.tab = if tab == 0 { Tab::Standard } else { Tab::Mine };
-        k.cc_note = None;
-    }
-    if k.tab == Tab::Mine {
-        return mine_rows(app, ui, k);
-    }
-    standard_rows(app, ui, k, inputs)
+    let lib = ensure_lib(app, k);
+    center_rows(app, ui, k, inputs, &lib)
 }
 
-fn standard_rows(app: &mut SolveApp, ui: &mut egui::Ui, k: &mut Pt, inputs: &[SelInput]) -> bool {
-    let t = Tokens::get();
-    let lib = match &k.lib {
+/// The library, read once.
+fn ensure_lib(app: &mut SolveApp, k: &mut Pt) -> Vec<Family> {
+    match &k.lib {
         Some(l) => l.clone(),
         None => {
             let l = library(app);
             k.lib = Some(l.clone());
             l
         }
-    };
+    }
+}
+
+fn builtin_params(app: &mut SolveApp, ui: &mut egui::Ui, k: &mut Pt, inputs: &[SelInput], lib: &[Family], item: &CcItem) -> bool {
+    let t = Tokens::get();
     if lib.is_empty() {
         ui.vertical(|ui| {
             crate::ui_kit::text(
@@ -291,38 +305,23 @@ fn standard_rows(app: &mut SolveApp, ui: &mut egui::Ui, k: &mut Pt, inputs: &[Se
         });
         return false;
     }
-    // The Unit system list picks metric or inch; Type lists that system's families. The system
-    // shown is the chosen family's, so a new system moves the choice to its first family.
-    let current = lib.get(k.family).map_or("metric", |f| f.system.as_str());
-    let mut system = SYSTEMS.iter().position(|s| s.0 == current).unwrap_or(0);
-    let was_system = system;
-    choice_row(ui, "Unit system", "pt_system", &mut system, &SYSTEMS.map(|s| s.1));
-    let system_id = SYSTEMS.get(system).map_or("metric", |s| s.0);
-    if system != was_system
-        && let Some(first) = lib.iter().position(|f| f.system == system_id)
-    {
-        k.family = first;
+    // The picked family; a new one opens on its first size.
+    let Some(index) = lib.iter().position(|f| f.id == item.family) else {
+        crate::ui_kit::text(ui, solidcraft_ui_text::tr_label("this part family is not in the library"), crate::ui_kit::Text::Note("parts_unavailable"));
+        return false;
+    };
+    if k.family != index {
+        k.family = index;
         k.size = 0;
         k.length = None;
+        k.picture = None;
     }
-    let shown: Vec<usize> = (0..lib.len()).filter(|i| lib.get(*i).is_some_and(|f| f.system == system_id)).collect();
-    let names: Vec<String> = shown
-        .iter()
-        .filter_map(|i| lib.get(*i))
-        .map(|f| if f.standard.is_empty() { family_name(f) } else { format!("{} ({})", family_name(f), f.standard) })
-        .collect();
-    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-    let mut pick = shown.iter().position(|i| *i == k.family).unwrap_or(0);
-    let before = pick;
-    choice_row(ui, "Type", "pt_family", &mut pick, &refs);
-    if pick != before
-        && let Some(i) = shown.get(pick)
-    {
-        k.family = *i;
-        k.size = 0;
-        k.length = None;
+    let f = &lib[index];
+    crate::ui_kit::text(ui, &family_name(f), crate::ui_kit::Text::Report("cc_name", false));
+    let standard = if f.standard.is_empty() { String::new() } else { format!("{} · {}", item.catalog, f.standard) };
+    if !standard.is_empty() {
+        crate::ui_kit::text(ui, &standard, crate::ui_kit::Text::Note("cc_standard"));
     }
-    let Some(f) = lib.get(k.family) else { return false };
     let sizes: Vec<&str> = f.sizes.iter().map(|s| s.0.as_str()).collect();
     let was_size = k.size;
     choice_row(ui, "Size", "pt_size", &mut k.size, &sizes);
@@ -421,6 +420,11 @@ fn parse_center(v: &Value) -> (Vec<CcItem>, Vec<(String, usize)>) {
                 bytes: e.get("bytes").and_then(Value::as_u64).unwrap_or(0),
                 source: e.get("source").and_then(Value::as_str).unwrap_or("").to_string(),
                 present: e.get("present").and_then(Value::as_bool).unwrap_or(false),
+                builtin: e.get("builtin").and_then(Value::as_bool).unwrap_or(false),
+                family: e.get("family").and_then(Value::as_str).unwrap_or("").to_string(),
+                catalog: e.get("catalog").and_then(Value::as_str).unwrap_or("").to_string(),
+                standard: e.get("standard").and_then(Value::as_str).unwrap_or("").to_string(),
+                system: e.get("system").and_then(Value::as_str).unwrap_or("").to_string(),
             })
         })
         .collect();
@@ -444,9 +448,9 @@ fn read_center(app: &mut SolveApp) -> (Vec<CcItem>, Vec<(String, usize)>, Option
     }
 }
 
-/// The Content Center tab: a search, the categories, the published parts, their details, and
-/// publishing a copy of the design that is open.
-fn mine_rows(app: &mut SolveApp, ui: &mut egui::Ui, k: &mut Pt) -> bool {
+/// The Content Center: a search, the categories and catalogs, the built-in and published parts,
+/// their details, and publishing a copy of the design that is open.
+fn center_rows(app: &mut SolveApp, ui: &mut egui::Ui, k: &mut Pt, inputs: &[SelInput], lib: &[Family]) -> bool {
     if k.cc.is_none() {
         let (items, categories, error) = read_center(app);
         k.cc = Some(items);
@@ -479,7 +483,6 @@ fn mine_rows(app: &mut SolveApp, ui: &mut egui::Ui, k: &mut Pt) -> bool {
         let (items, categories, error) = read_center(app);
         k.cc = Some(items);
         k.categories = categories;
-        k.cc_selected = None;
         k.cc_confirm_remove = false;
         if let Some(error) = error {
             k.cc_note = Some(error);
@@ -498,16 +501,36 @@ fn mine_rows(app: &mut SolveApp, ui: &mut egui::Ui, k: &mut Pt) -> bool {
     };
     let mut cat_labels: Vec<String> = vec![solidcraft_ui_text::tr("All categories").to_string()];
     cat_labels.extend(k.categories.iter().map(|(name, count)| {
-        if name.is_empty() { format!("{} ({count})", solidcraft_ui_text::tr("Uncategorized")) } else { format!("{name} ({count})") }
+        if name.is_empty() { format!("{} ({count})", solidcraft_ui_text::tr("Uncategorized")) } else { format!("{} ({count})", category_label(name)) }
     }));
     let refs: Vec<&str> = cat_labels.iter().map(String::as_str).collect();
     let was_cat = pick_cat;
     choice_row(ui, "Category", "cc_category", &mut pick_cat, &refs);
     if pick_cat != was_cat {
         k.cc_category = pick_cat.checked_sub(1).and_then(|i| k.categories.get(i)).map(|(name, _)| name.clone());
-        k.cc_selected = None;
+        k.cc_confirm_remove = false;
+    }
+    // The catalog narrows the built-in parts (ISO, GOST, ASME/ANSI); a published part is always
+    // shown, whatever the catalog.
+    let mut pick_catalog = match &k.cc_catalog {
+        None => 0,
+        Some(name) => CATALOGS.iter().position(|(id, _)| *id == name.as_str()).map_or(0, |i| i + 1),
+    };
+    let catalog_labels = [
+        solidcraft_ui_text::tr("All catalogs"),
+        solidcraft_ui_text::tr("ISO"),
+        solidcraft_ui_text::tr("GOST"),
+        solidcraft_ui_text::tr("ASME/ANSI"),
+    ];
+    let refs: Vec<&str> = catalog_labels.to_vec();
+    let was_catalog = pick_catalog;
+    choice_row(ui, "Catalog", "cc_catalog", &mut pick_catalog, &refs);
+    if pick_catalog != was_catalog {
+        k.cc_catalog = pick_catalog.checked_sub(1).and_then(|i| CATALOGS.get(i)).map(|(id, _)| (*id).to_string());
+        k.cc_confirm_remove = false;
     }
     let wanted = k.cc_category.clone();
+    let catalog = k.cc_catalog.clone();
     let query = k.cc_search.trim().to_lowercase();
     let items: Vec<CcItem> = k
         .cc
@@ -515,18 +538,31 @@ fn mine_rows(app: &mut SolveApp, ui: &mut egui::Ui, k: &mut Pt) -> bool {
         .unwrap_or_default()
         .into_iter()
         .filter(|i| wanted.as_ref().is_none_or(|c| &i.category == c))
+        .filter(|i| !i.builtin || catalog.as_ref().is_none_or(|c| &i.catalog == c))
         .filter(|i| {
+            // The label is the name in the user's language (`六角螺母`, not `Hex nut`), so a
+            // search word of that language finds the part.
             query.is_empty()
                 || i.name.to_lowercase().contains(&query)
+                || i.label(lib).to_lowercase().contains(&query)
                 || i.id.contains(&query)
                 || i.description.to_lowercase().contains(&query)
-                || i.category.to_lowercase().contains(&query)
+                || category_label(&i.category).to_lowercase().contains(&query)
+                || i.family.to_lowercase().contains(&query)
+                || i.standard.to_lowercase().contains(&query)
                 || i.tags.iter().any(|t| t.to_lowercase().contains(&query))
         })
         .collect();
+    // The picked part can leave the list when a category, a catalog or the search narrows it; pick
+    // the first part the filters leave instead, so the details and the insert follow the list on
+    // screen rather than the part behind it.
+    if k.cc_selected.as_deref().is_none_or(|id| !items.iter().any(|i| i.id == id)) {
+        k.cc_selected = items.first().map(|i| i.id.clone());
+        k.cc_confirm_remove = false;
+    }
     if items.is_empty() {
         let message = if k.cc.as_ref().is_some_and(Vec::is_empty) {
-            "No parts have been published yet. Publish this design to add one."
+            "No parts are in the Content Center."
         } else {
             "No parts match the search."
         };
@@ -534,16 +570,12 @@ fn mine_rows(app: &mut SolveApp, ui: &mut egui::Ui, k: &mut Pt) -> bool {
     }
     let row_height = crate::ui_kit::row_height();
     crate::ui_kit::list_frame(ui, "cc_entries", |ui| {
-        egui::ScrollArea::vertical().id_salt("cc_entries").max_height(row_height * 6.0).show_rows(ui, row_height, items.len(), |ui, range| {
+        egui::ScrollArea::vertical().id_salt("cc_entries").max_height(row_height * 8.0).show_rows(ui, row_height, items.len(), |ui, range| {
             for index in range {
                 let Some(item) = items.get(index) else { continue };
                 ui.horizontal(|ui| {
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                    let label = if item.category.is_empty() {
-                        item.name.clone()
-                    } else {
-                        format!("{} — {}", item.name, item.category)
-                    };
+                    let label = item.label(lib);
                     let button = crate::ui_kit::list_picker(ui, &item.id, &label, k.cc_selected.as_deref() == Some(item.id.as_str()));
                     crate::scenario::publish_handle(&format!("cc:entry:{index}"), button.rect.center());
                     if button.clicked() {
@@ -556,11 +588,15 @@ fn mine_rows(app: &mut SolveApp, ui: &mut egui::Ui, k: &mut Pt) -> bool {
     });
     let picked = k.cc_selected.clone().and_then(|id| k.cc.as_ref()?.iter().find(|i| i.id == id).cloned());
     let Some(item) = picked else {
+        crate::ui_kit::text(ui, solidcraft_ui_text::tr_label("Pick a part from the list to insert it."), crate::ui_kit::Text::Note("cc_pick"));
         return false;
     };
     ui.separator();
+    if item.builtin {
+        return builtin_params(app, ui, k, inputs, lib, &item);
+    }
     crate::ui_kit::text(ui, &item.name, crate::ui_kit::Text::Report("cc_name", false));
-    let category = if item.category.is_empty() { solidcraft_ui_text::tr("Uncategorized").to_string() } else { item.category.clone() };
+    let category = if item.category.is_empty() { solidcraft_ui_text::tr("Uncategorized").to_string() } else { category_label(&item.category) };
     crate::ui_kit::text(ui, &format!("{category} · {:.1} KB", item.bytes as f64 / 1024.0), crate::ui_kit::Text::Note("cc_size"));
     if !item.description.is_empty() {
         crate::ui_kit::text(ui, &item.description, crate::ui_kit::Text::Note("cc_description"));
@@ -606,6 +642,19 @@ fn mine_rows(app: &mut SolveApp, ui: &mut egui::Ui, k: &mut Pt) -> bool {
         });
     }
     false
+}
+
+/// A category's name in the user's language: the built-in groups and the published categories.
+fn category_label(name: &str) -> String {
+    // The built-in groups are translated by their plain name (`Nuts` is `螺母`); a category a
+    // design published is shown as it was written unless a message names it.
+    let plain = solidcraft_ui_text::tr(name);
+    if plain != name {
+        return plain.to_string();
+    }
+    let id = format!("content_center.category.{name}");
+    let shown = solidcraft_ui_text::tr(&id);
+    if shown == id { name.to_string() } else { shown.to_string() }
 }
 
 /// The publish form: the name, category and description of the copy, and whether it replaces an
@@ -662,16 +711,22 @@ fn publish_rows(app: &mut SolveApp, ui: &mut egui::Ui, k: &mut Pt) {
     }
 }
 
-/// The commands OK runs.
+/// The commands OK runs: a built-in part is inserted by `parts.insert` (the same seating the
+/// Insert Part dialog always gave), a published part by `content_center.insert`.
 pub fn commands(app: &SolveApp, k: &Pt, inputs: &[SelInput]) -> Result<Vec<(String, Value)>, String> {
-    if k.tab == Tab::Mine {
+    let picked_builtin = k.cc_selected.as_deref().is_some_and(|id| id.starts_with("builtin:"));
+    if !picked_builtin {
         return content_center_commands(app, k, inputs);
     }
+    if k.publish.open {
+        return Err("finish publishing the design first, or cancel".into());
+    }
+    let holes = inputs.first().map_or(&[][..], |i| &i.items);
     let lib = match &k.lib {
         Some(l) => l.clone(),
         None => app.session.scratch().execute("parts.library", &json!({})).map(|v| families(&v)).unwrap_or_default(),
     };
-    let p = insert_params(&lib, k, inputs.first().map_or(&[][..], |i| &i.items))?;
+    let p = insert_params(&lib, k, holes)?;
     // The toolbar's command when the engine has it (same parameters).
     let id = if solidcraft_engine::find_command("parts.fastener").is_some() { "parts.fastener" } else { "parts.insert" };
     Ok(vec![(id.into(), p)])
@@ -859,36 +914,35 @@ mod tests {
         assert_eq!(chosen(&h)["flip"], true);
     }
 
-    /// #10316: the Unit system list above Type picks metric or inch, and Type then lists that
-    /// system's families only.
+    /// #10316: the built-in parts are in the Content Center by category and catalog, and a pick
+    /// there reaches the insert command.
     #[test]
-    fn the_system_list_picks_the_families_type_shows() {
+    fn the_category_and_catalog_pick_the_part() {
         let chosen = |h: &crate::scenario::Harness| {
-            let Kind::Part(k) = &h.app.dialog.as_ref().unwrap().kind else { panic!("not Insert Part") };
+            let Kind::Part(k) = &h.app.dialog.as_ref().unwrap().kind else { panic!("not the Content Center") };
             commands(&h.app, k, &[]).unwrap()[0].1.clone()
         };
         let mut h = crate::scenario::Harness::new();
         h.app.home.open = false;
         h.app.start("parts.insert");
         h.frames(3);
-        assert!(h.widget_near("Metric", "Unit system").is_some());
+        // It opens on the first built-in family.
         assert_eq!(chosen(&h)["family"], "socket_head_cap_screw");
-        h.step(&json!({"click":{"handle":"dialog:Unit system"}})).unwrap();
-        h.step(&json!({"click":{"handle":"dialog:Unit system:Inch"}})).unwrap();
+        h.step(&json!({"click":{"handle":"dialog:Category"}})).unwrap();
+        assert!(crate::scenario::handle_at("dialog:Category:Nuts (4)").is_some(), "the Nuts group is listed");
+        h.step(&json!({"click":{"handle":"dialog:Category:Nuts (4)"}})).unwrap();
         h.frames(2);
-        assert_eq!((chosen(&h)["family"].as_str(), chosen(&h)["size"].as_str()), (Some("hex_cap_screw_inch"), Some("1/4-20 UNC")));
-        // Type now lists the inch families and no metric one.
-        h.step(&json!({"click":{"handle":"dialog:Type"}})).unwrap();
-        assert!(crate::scenario::handle_at("dialog:Type:Plain washer, USS (wide) (ANSI B18.22.1 Type A)").is_some());
-        assert!(crate::scenario::handle_at("dialog:Type:Hex nut (ISO 4032)").is_none());
-        h.step(&json!({"click":{"handle":"dialog:Type:Hex nut (inch) (ASME B18.2.2)"}})).unwrap();
+        // The Nuts group's first part is a hex nut.
+        h.step(&json!({"click":{"handle":"cc:entry:0"}})).unwrap();
         h.frames(2);
-        assert_eq!(chosen(&h)["family"], "hex_nut_inch");
-        // Back to metric: the first metric family again.
-        h.step(&json!({"click":{"handle":"dialog:Unit system"}})).unwrap();
-        h.step(&json!({"click":{"handle":"dialog:Unit system:Metric"}})).unwrap();
+        assert_eq!(chosen(&h)["family"], "hex_nut");
+        // The catalog narrows the built-in parts to GOST.
+        h.step(&json!({"click":{"handle":"dialog:Catalog"}})).unwrap();
+        h.step(&json!({"click":{"handle":"dialog:Catalog:GOST"}})).unwrap();
         h.frames(2);
-        assert_eq!(chosen(&h)["family"], "socket_head_cap_screw");
+        h.step(&json!({"click":{"handle":"cc:entry:0"}})).unwrap();
+        h.frames(2);
+        assert_eq!(chosen(&h)["family"], "hex_nut_gost");
     }
 
     /// Every dimension the library gives for a size is labelled in words, in each family.

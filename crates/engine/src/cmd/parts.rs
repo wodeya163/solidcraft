@@ -99,6 +99,18 @@ const FAMILIES: &[(&str, &str, &str)] = &[
     ("washer_uss", "Plain washer, USS (wide)", "ANSI B18.22.1 Type A"),
 ];
 
+/// The built-in families, for the Content Center: they are listed there beside the published
+/// parts instead of behind a separate dialog of their own.
+pub(crate) fn families_table() -> &'static [(&'static str, &'static str, &'static str)] {
+    FAMILIES
+}
+
+/// Whether a family is tabled and built in inches: the Content Center files it under the inch
+/// catalog.
+pub(crate) fn family_is_inch(id: &str) -> bool {
+    is_inch(id)
+}
+
 /// ISO metric coarse: (size, d, pitch).
 const METRIC: [(&str, f64, f64); 14] = [
     ("M2", 2.0, 0.4),

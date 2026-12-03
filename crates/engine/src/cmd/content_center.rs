@@ -169,17 +169,81 @@ fn listed(dir: &Path, e: &ContentCenterEntry) -> ContentCenterListed {
         bytes: e.bytes,
         source: e.source.clone(),
         present: path.exists(),
+        builtin: false,
+        family: String::new(),
+        catalog: String::new(),
+        standard: String::new(),
+        system: String::new(),
     }
 }
 
-fn categories(entries: &[ContentCenterEntry]) -> Vec<ContentCenterCategory> {
+/// The category a built-in family is filed under: what a machinist looks for first.
+/// The order the built-in categories are listed in: a screw before a nut before a washer, and the
+/// parts a design published after all of them.
+const BUILTIN_CATEGORIES: [&str; 5] = ["Bolts and screws", "Nuts", "Washers", "Pins", "Bearings"];
+
+fn builtin_rank(category: &str) -> usize {
+    BUILTIN_CATEGORIES.iter().position(|c| *c == category).unwrap_or(usize::MAX)
+}
+
+fn builtin_category(family: &str) -> &'static str {
+    match family {
+        "hex_nut" | "hex_nut_gost" | "hex_nut_thin_gost" | "hex_nut_inch" => "Nuts",
+        "washer" | "washer_gost" | "washer_large_gost" | "washer_sae" | "washer_uss" => "Washers",
+        "dowel_pin" | "dowel_pin_gost" => "Pins",
+        "bearing" => "Bearings",
+        _ => "Bolts and screws",
+    }
+}
+
+/// The catalog of a built-in family: the standard it is tabled to.
+fn builtin_catalog(family: &str) -> &'static str {
+    if family.ends_with("_gost") || matches!(family, "hex_bolt_gost" | "socket_head_cap_screw_gost") {
+        "GOST"
+    } else if matches!(family, "hex_cap_screw_inch" | "hex_nut_inch" | "washer_sae" | "washer_uss") {
+        "ASME"
+    } else {
+        "ISO"
+    }
+}
+
+/// The built-in standard parts, listed beside the published ones. Their id is `builtin:` and the
+/// family, and their parameters (sizes and lengths) come from `parts.library` when one is picked.
+fn builtin_entries() -> Vec<ContentCenterListed> {
+    crate::cmd::parts::families_table()
+        .iter()
+        .map(|(id, name, standard)| ContentCenterListed {
+            id: format!("builtin:{id}"),
+            name: (*name).to_string(),
+            category: builtin_category(id).to_string(),
+            description: (*standard).to_string(),
+            tags: vec![(*standard).to_string(), builtin_catalog(id).to_string(), (*id).to_string()],
+            parameters: Vec::new(),
+            path: String::new(),
+            bytes: 0,
+            source: String::new(),
+            present: true,
+            builtin: true,
+            family: (*id).to_string(),
+            catalog: builtin_catalog(id).to_string(),
+            standard: (*standard).to_string(),
+            system: if crate::cmd::parts::family_is_inch(id) { "inch" } else { "metric" }.to_string(),
+        })
+        .collect()
+}
+
+/// Every category with its count: the built-in ones in their catalog order first, then the
+/// published ones by name (uncategorized last).
+fn categories(entries: &[ContentCenterListed]) -> Vec<ContentCenterCategory> {
     let mut names: Vec<String> = Vec::new();
     for e in entries {
         if !names.contains(&e.category) {
             names.push(e.category.clone());
         }
     }
-    names.sort_by(|a, b| a.is_empty().cmp(&b.is_empty()).then_with(|| a.cmp(b)));
+    names.sort_by(|a, b| {
+        builtin_rank(a).cmp(&builtin_rank(b)).then_with(|| a.is_empty().cmp(&b.is_empty())).then_with(|| a.cmp(b))
+    });
     names
         .into_iter()
         .map(|name| ContentCenterCategory { entries: entries.iter().filter(|e| e.category == name).count(), name })
@@ -192,14 +256,25 @@ fn list(_s: &mut Session, p: &Value) -> Result<Value> {
     let dir = center_dir()?;
     let index = read_index(&dir, cmd)?;
     let wanted = request.category.as_deref().map(str::trim).filter(|c| !c.is_empty());
-    let mut entries: Vec<ContentCenterListed> = index
-        .entries
-        .iter()
+    let mut entries: Vec<ContentCenterListed> = builtin_entries()
+        .into_iter()
         .filter(|e| wanted.is_none_or(|c| e.category == c))
-        .map(|e| listed(&dir, e))
         .collect();
-    entries.sort_by(|a, b| a.category.cmp(&b.category).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
-    let listed_parts = ContentCenterListedParts { root: dir.to_string_lossy().into_owned(), categories: categories(&index.entries), entries };
+    entries.extend(
+        index
+            .entries
+            .iter()
+            .filter(|e| wanted.is_none_or(|c| e.category == c))
+            .map(|e| listed(&dir, e)),
+    );
+    entries.sort_by(|a, b| {
+        b.builtin
+            .cmp(&a.builtin)
+            .then_with(|| builtin_rank(&a.category).cmp(&builtin_rank(&b.category)))
+            .then_with(|| a.category.cmp(&b.category))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    let listed_parts = ContentCenterListedParts { root: dir.to_string_lossy().into_owned(), categories: categories(&entries), entries };
     serde_json::to_value(listed_parts).map_err(|e| bad(cmd, e.to_string()))
 }
 
@@ -312,11 +387,59 @@ fn file_stem(path: &str) -> String {
     Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or("Part").trim().to_string()
 }
 
+/// Insert one of the built-in standard parts: `parts.insert` builds it in the design, with the
+/// picked holes seating it exactly as the Insert Part dialog always did.
+fn insert_builtin(s: &mut Session, request: &ContentCenterInsertParams, family: &str) -> Result<Value> {
+    let cmd = "content_center.insert";
+    if !crate::cmd::parts::families_table().iter().any(|f| f.0 == family) {
+        return Err(bad(cmd, format!("there is no built-in part family `{family}`")));
+    }
+    let size = request.size.as_deref().map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| bad(cmd, "a built-in part needs its size"))?;
+    let mut q = json!({ "family": family, "size": size });
+    if let Some(length) = request.length {
+        if !length.is_finite() || length <= 0.0 || length > 1e6 {
+            return Err(bad(cmd, "the length must be a positive number of millimetres"));
+        }
+        q["length"] = json!(length);
+    }
+    if let Some(at) = &request.at {
+        if at.iter().flatten().any(|x| !x.is_finite() || x.abs() > 1e9) {
+            return Err(bad(cmd, "the placement must be finite and under 1e9 mm"));
+        }
+        if !at.is_empty() {
+            q["at"] = json!(at);
+        }
+    }
+    if let Some(point) = request.point {
+        if point.iter().any(|x| !x.is_finite() || x.abs() > 1e9) {
+            return Err(bad(cmd, "the placement must be finite and under 1e9 mm"));
+        }
+        q["point"] = json!(point);
+        q["direction"] = json!(request.direction.unwrap_or([0.0, 0.0, 1.0]));
+    }
+    if request.flip {
+        q["flip"] = json!(true);
+    }
+    if let Some(material) = request.material.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+        q["material"] = json!(clean(cmd, "material", material, 128)?);
+    }
+    if let Some(name) = request.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+        q["name"] = json!(clean(cmd, "name", name, 128)?);
+    }
+    let spec = super::find_command("parts.insert").ok_or_else(|| bad(cmd, "parts.insert is unavailable"))?;
+    let result = spec.run_nested(s, &q)?;
+    serde_json::to_value(ContentCenterInserted { entry: request.id.trim().to_string(), result }).map_err(|e| bad(cmd, e.to_string()))
+}
+
 fn insert(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "content_center.insert";
     let request: ContentCenterInsertParams = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
-    if request.id.trim().is_empty() {
+    let id = request.id.trim().to_string();
+    if id.is_empty() {
         return Err(bad(cmd, "an entry id is required"));
+    }
+    if let Some(family) = id.strip_prefix("builtin:") {
+        return insert_builtin(s, &request, family);
     }
     let dir = center_dir()?;
     let index = read_index(&dir, cmd)?;

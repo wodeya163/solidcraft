@@ -8016,8 +8016,7 @@
   "↑ ↓ choose · Enter / Tab complete · Esc dismiss": "↑ ↓ 选择 · Enter / Tab 补全 · Esc 关闭",
   "↑ ↓ choose · Enter applies this value": "↑ ↓ 选择 · Enter 应用此值",
   "↑ ↓ choose · Enter applies what you typed · Esc dismiss": "↑ ↓ 选择 · Enter 按原样应用 · Esc 关闭",
-  "⌘Enter continues on GitHub.": "按⌘Enter在GitHub中继续。"
-  ,
+  "⌘Enter continues on GitHub.": "按⌘Enter在GitHub中继续。",
   "cmd.content_center_list": "资源中心",
   "cmd.content_center_publish": "发布到资源中心",
   "cmd.content_center_insert": "从资源中心插入",
@@ -8049,5 +8048,18 @@
   "No parts have been published yet. Publish this design to add one.": "还没有发布任何零件。发布当前设计即可添加。",
   "No parts match the search.": "没有匹配的零件。",
   "The saved copy of this part is missing. Publish the design again.": "该零件保存的副本已丢失，请重新发布设计。",
-  "OK places the picked part as a linked component, with its history and parameters.": "“确定”会把所选零件作为链接部件插入，并保留其历史与参数。"
+  "OK places the picked part as a linked component, with its history and parameters.": "“确定”会把所选零件作为链接部件插入，并保留其历史与参数。",
+  "Catalog": "目录",
+  "All catalogs": "全部目录",
+  "Bolts and screws": "螺栓与螺钉",
+  "Nuts": "螺母",
+  "Washers": "垫圈",
+  "Pins": "销",
+  "Bearings": "轴承",
+  "ISO": "ISO",
+  "GOST": "GOST",
+  "ASME/ANSI": "ASME/ANSI",
+  "Pick a part from the list to insert it.": "请在列表中选择零件后插入。",
+  "No parts are in the Content Center.": "资源中心里还没有零件。",
+  "this part family is not in the library": "内置零件库中没有该系列。"
 }

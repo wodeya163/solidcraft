@@ -47,22 +47,47 @@ pub struct ContentCenterPublishParams {
     pub replace: bool,
 }
 
-/// Insert a published part as a linked component.
+/// Insert a part: a published one, or one of the built-in standard parts.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ContentCenterInsertParams {
-    /// The entry's id, as `content_center.list` gives it.
+    /// The entry's id, as `content_center.list` gives it: `part-…` for a published part,
+    /// `builtin:<family>` for a standard part of the built-in library.
     pub id: String,
+    /// The size of a built-in part (`M6`, `608`, `1/2-13 UNC`): required for one.
+    #[serde(default)]
+    pub size: Option<String>,
+    /// The length in mm of a built-in screw, bolt, set screw or pin. Omitted: the standard
+    /// length near 2.5 d.
+    #[serde(default)]
+    pub length: Option<f64>,
+    /// Where a built-in part seats, in mm: one point per hole (its rim or wall), as
+    /// `parts.insert` takes them.
+    #[serde(default)]
+    pub at: Option<Vec<[f64; 3]>>,
+    /// Where a built-in part goes when no hole is picked: the point its seating plane reaches.
+    #[serde(default)]
+    pub point: Option<[f64; 3]>,
+    /// The built-in part's +z at `point`, from the shank's tip toward the head.
+    #[serde(default)]
+    pub direction: Option<[f64; 3]>,
+    /// Turn a built-in part over where it sits.
+    #[serde(default)]
+    pub flip: bool,
+    /// The built-in part's physical material. Omitted: Steel.
+    #[serde(default)]
+    pub material: Option<String>,
     /// The component's name, 1 to 128 bytes. Omitted: the part's name.
     #[serde(default)]
     pub name: Option<String>,
     /// The parent component, by id or name. Omitted: the active one.
     #[serde(default)]
     pub parent: Option<String>,
-    /// Where it goes, in mm, from the parent's origin. Omitted: the origin.
+    /// Where a published part goes, in mm, from the parent's origin. Omitted: the origin.
     #[serde(default)]
     pub translate: Option<[f64; 3]>,
-    /// Insert a free occurrence, reusing an existing link to the same file when available.
+    /// Insert a published part as a free occurrence, reusing an existing link to the same file
+    /// when available.
     #[serde(default)]
     pub reuse: bool,
 }
@@ -116,7 +141,7 @@ pub struct ContentCenterEntry {
     pub source: String,
 }
 
-/// A listed part: the entry and where its snapshot is now.
+/// A listed part: the entry and where its snapshot is now, or a built-in standard part.
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct ContentCenterListed {
     /// The entry's id.
@@ -129,16 +154,26 @@ pub struct ContentCenterListed {
     pub description: String,
     /// Its tags.
     pub tags: Vec<String>,
-    /// Its user parameters.
+    /// Its user parameters (built-in parts have none: their table gives the dimensions).
     pub parameters: Vec<ContentCenterParameter>,
-    /// The snapshot's absolute path.
+    /// The snapshot's absolute path (empty for a built-in part).
     pub path: String,
-    /// The snapshot's size in bytes.
+    /// The snapshot's size in bytes (0 for a built-in part).
     pub bytes: u64,
-    /// The design file it was published from.
+    /// The design file it was published from (empty for a built-in part).
     pub source: String,
-    /// Whether the snapshot is still on disk.
+    /// Whether the snapshot is still on disk (always true for a built-in part).
     pub present: bool,
+    /// Whether this is a built-in standard part rather than a published design.
+    pub builtin: bool,
+    /// A built-in part's family (`parts.insert`'s `family`); empty for a published part.
+    pub family: String,
+    /// The catalog a built-in part is filed under: `ISO`, `GOST` or `ASME`.
+    pub catalog: String,
+    /// A built-in part's standard (`ISO 4762`); empty for a published part.
+    pub standard: String,
+    /// A built-in part's unit system: `metric` or `inch`.
+    pub system: String,
 }
 
 /// A category and how many parts it holds.
